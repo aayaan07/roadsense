@@ -268,6 +268,7 @@ class AsyncUploader:
             "status": "reported",
             "gps_fixed": bool(gps.get("has_fix", False)),
             "location_source": str(gps.get("source", "module")),
+            "location_accuracy_m": float(gps.get("accuracy_m") or 0.0),
             "speed_kmh": float(gps.get("speed_kmh") or 0.0),
             "altitude_m": float(gps.get("altitude_m") or 0.0),
             "satellites": int(gps.get("satellites") or 0)

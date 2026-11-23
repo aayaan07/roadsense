@@ -258,6 +258,7 @@ def test_live_camera_capture_and_push(collection: str = "tests"):
         "resolution": f"{w}x{h}",
         "gps_fixed": bool(has_fix),
         "location_source": str(gps_data.get("source", "module")),
+        "location_accuracy_m": float(gps_data.get("accuracy_m") or 0.0),
         "speed_kmh": float(gps_data.get("speed_kmh") or 0.0),
         "satellites": int(gps_data.get("satellites") or 0)
     }
