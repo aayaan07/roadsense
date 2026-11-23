@@ -15,3 +15,7 @@ ENV/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Generated phone-page config (contains the Firebase web key)
+web/firebase-config.js
+.firebase/

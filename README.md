@@ -182,3 +182,50 @@ sudo systemctl start roadsense.service
 ```bash
 sudo journalctl -u roadsense.service -f
 ```
+
+---
+
+## Phone Location (alternative to the GPS module)
+
+The Pi can take its position from a phone instead of (or in addition to) the NEO-6M module. A small web page
+on the phone writes its GPS position to Firestore; `main.py` and `test.py` read it from there.
+
+**1. Choose the source** in `.env.local`:
+
+```env
+ENABLE_GPS=1
+GPS_SOURCE=auto      # module = GPS module only, phone = phone only, auto = module if it has a fix, else phone
+# Optional:
+# LOCATION_COLLECTION=device_location
+# LOCATION_DOC_ID=rpi4-roadsense-01    # defaults to DEVICE_ID
+# LOCATION_MAX_AGE=30                  # seconds without a phone update before it counts as "no fix"
+# LOCATION_MAX_ACCURACY_M=100          # ignore phone positions less accurate than this
+```
+
+**2. Allow the page to use Firestore.** In the Firebase console go to Firestore Database, then Rules, and add
+this inside `match /databases/{database}/documents { ... }` (keep your existing rules for the other collections):
+
+```
+match /device_location/{docId} {
+  allow read, write: if true;
+}
+```
+
+Open rules like this let anyone with your web key write to that one collection, which is fine for a demo.
+If your rules are the default "test mode", they also expire 30 days after creation, so check the expiry date.
+
+**3. Deploy the page** (once, needs the Firebase CLI):
+
+```bash
+npm install -g firebase-tools
+python make_web_config.py      # writes web/firebase-config.js from .env.local
+firebase login
+firebase deploy --only hosting --project <your-firebase-project-id>
+```
+
+Firebase prints a `https://<project-id>.web.app` address. Phones only share location on HTTPS pages, so use that
+address. Re-run `make_web_config.py` and deploy again if you change the project or device ID.
+
+**4. Use it.** Open the address on the phone, check the Device ID matches `LOCATION_DOC_ID` (or `DEVICE_ID`),
+tap **Start sharing**, allow location, and keep the screen on. Then run `python test.py` (option 2 or 4) or
+`python main.py` on the Pi. Alerts store `location_source` (`module` or `phone`) next to `gps_fixed`.

@@ -55,13 +55,16 @@ class GPSReader:
     def stop(self):
         """Stops the GPS reading background thread."""
         self._running = False
+        # Let the worker finish its current readline() (bounded by the serial timeout)
+        # BEFORE closing the port; closing it mid-read causes
+        # "'NoneType' object cannot be interpreted as an integer".
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=self.timeout + 2.0)
         if self._serial_conn:
             try:
                 self._serial_conn.close()
             except Exception:
                 pass
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
         logger.info("GPS Reader stopped.")
 
     def get_coordinates(self) -> Dict[str, Any]:

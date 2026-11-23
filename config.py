@@ -54,6 +54,16 @@ class Config:
     GPS_BAUDRATE = int(os.getenv("GPS_BAUDRATE", "9600"))
     GPS_TIMEOUT = float(os.getenv("GPS_TIMEOUT", "1.0"))
 
+    # Location source: "module" (NEO-6M on the Pi), "phone" (phone page -> Firestore), or "auto"
+    # (use the module when it has a fix, otherwise the phone). Ignored when ENABLE_GPS=0.
+    GPS_SOURCE = os.getenv("GPS_SOURCE", "module").strip().lower()
+    # Firestore document the phone page writes to: <LOCATION_COLLECTION>/<LOCATION_DOC_ID>
+    LOCATION_COLLECTION = os.getenv("LOCATION_COLLECTION", "device_location")
+    LOCATION_DOC_ID = os.getenv("LOCATION_DOC_ID", "") or os.getenv("DEVICE_ID", "rpi4-roadsense-01")
+    LOCATION_POLL_INTERVAL = float(os.getenv("LOCATION_POLL_INTERVAL", "2.0"))  # seconds between reads
+    LOCATION_MAX_AGE = float(os.getenv("LOCATION_MAX_AGE", "30.0"))  # phone position older than this = no fix
+    LOCATION_MAX_ACCURACY_M = float(os.getenv("LOCATION_MAX_ACCURACY_M", "100.0"))  # worse accuracy = no fix
+
     # Device Metadata
     DEVICE_ID = os.getenv("DEVICE_ID", "rpi4-roadsense-01")
 

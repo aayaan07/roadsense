@@ -5,7 +5,7 @@ import sys
 from datetime import datetime
 
 from config import Config
-from gps_reader import GPSReader
+from location import create_location_source
 from cloud_uploader import AsyncUploader
 from camera_stream import CameraStream
 from detector import ObjectDetector
@@ -35,19 +35,14 @@ class RoadSenseApp:
         logger.info("Initializing RoadSense Pi 4 Edge Detection System...")
         logger.info(f"Device ID: {Config.DEVICE_ID}")
         logger.info(f"Target FPS: {Config.TARGET_FPS} (Interval: {1.0 / Config.TARGET_FPS:.3f}s)")
-        logger.info(f"GPS: {'enabled' if Config.ENABLE_GPS else 'DISABLED (ENABLE_GPS=0)'}")
+        logger.info(f"GPS: {f'enabled (source: {Config.GPS_SOURCE})' if Config.ENABLE_GPS else 'DISABLED (ENABLE_GPS=0)'}")
         logger.info(f"Camera: {Config.CAMERA_SOURCE} @ {Config.FRAME_WIDTH}x{Config.FRAME_HEIGHT}")
 
         self.running = False
         self.last_alert_time = 0.0
 
         # 2. Initialize subsystems
-        self.gps_reader = GPSReader(
-            port=Config.GPS_PORT,
-            baudrate=Config.GPS_BAUDRATE,
-            timeout=Config.GPS_TIMEOUT,
-            enabled=Config.ENABLE_GPS
-        )
+        self.gps_reader = create_location_source(Config)
 
         self.uploader = AsyncUploader(
             config=Config,

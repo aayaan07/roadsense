@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadSense Location</title>
+<script src="firebase-config.js"></script>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #14181f; --muted: #5d6675; --border: #dfe3ea;
+    --accent: #0b6bcb; --accent-text: #ffffff; --ok: #12805c; --warn: #b26a00; --bad: #c0332b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1217; --card: #181d25; --text: #eef1f5; --muted: #98a2b3; --border: #2a313c;
+      --accent: #4c9bff; --accent-text: #08121f; --ok: #3ecf9c; --warn: #f0b24a; --bad: #ff7b72;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: .9rem; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-size: .8rem; color: var(--muted); margin-bottom: 6px; }
+  input { width: 100%; padding: 10px 12px; font: inherit; color: var(--text); background: var(--bg);
+          border: 1px solid var(--border); border-radius: 10px; }
+  button { width: 100%; padding: 14px; font: inherit; font-weight: 600; border: 0; border-radius: 12px;
+           background: var(--accent); color: var(--accent-text); cursor: pointer; margin-top: 14px; }
+  button.stop { background: var(--bad); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 14px 0 0; font-size: .92rem; }
+  dt { color: var(--muted); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; word-break: break-all; }
+  .msg { margin-top: 12px; font-size: .88rem; color: var(--bad); min-height: 1.2em; }
+  .hint { color: var(--muted); font-size: .82rem; margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RoadSense Location</h1>
+  <p class="sub">Shares this phone's position with the Raspberry Pi through Firestore.</p>
+
+  <div class="card">
+    <label for="docId">Device ID</label>
+    <input id="docId" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="toggle" type="button">Start sharing</button>
+    <div class="msg" id="msg" role="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="status"><span class="dot" id="dot"></span><span id="state">Not sharing</span></div>
+    <dl>
+      <dt>Latitude</dt><dd id="lat">-</dd>
+      <dt>Longitude</dt><dd id="lon">-</dd>
+      <dt>Accuracy</dt><dd id="acc">-</dd>
+      <dt>Speed</dt><dd id="spd">-</dd>
+      <dt>Last sent</dt><dd id="sent">-</dd>
+      <dt>Updates sent</dt><dd id="count">0</dd>
+    </dl>
+  </div>
+
+  <p class="hint">Keep this page open and the screen on while the Pi is running. Outdoors the phone's GPS gives
+    about 5-10 m accuracy; indoors it falls back to Wi-Fi and is rougher.</p>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var CFG = window.ROADSENSE || {};
+  var SEND_EVERY_MS = 4000;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var timer = null, wakeLock = null, sending = false, count = 0;
+
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  $("docId").value = lsGet("roadsense_doc_id") || CFG.docId || "";
+
+  function setState(text, kind) {
+    $("state").textContent = text;
+    $("dot").className = "dot" + (kind ? " " + kind : "");
+  }
+  function setMsg(text) { $("msg").textContent = text || ""; }
+
+  function configOk() {
+    if (!CFG.apiKey || !CFG.projectId) {
+      setState("Not configured", "bad");
+      setMsg("firebase-config.js is missing or empty. Run make_web_config.py and redeploy.");
+      $("toggle").disabled = true;
+      return false;
+    }
+    return true;
+  }
+
+  function docUrl(docId) {
+    return "https://firestore.googleapis.com/v1/projects/" + encodeURIComponent(CFG.projectId) +
+      "/databases/(default)/documents/" + encodeURIComponent(CFG.collection || "device_location") +
+      "/" + encodeURIComponent(docId) + "?key=" + encodeURIComponent(CFG.apiKey);
+  }
+
+  function num(v) { return { doubleValue: v }; }
+
+  function send(pos) {
+    var c = pos.coords, docId = $("docId").value.trim();
+    var fields = {
+      latitude: num(c.latitude),
+      longitude: num(c.longitude),
+      accuracy_m: num(c.accuracy || 0),
+      altitude_m: num(c.altitude || 0),
+      speed_kmh: num((c.speed || 0) * 3.6),
+      updated_at: { timestampValue: new Date().toISOString() },
+      device_id: { stringValue: docId },
+      source: { stringValue: "phone" }
+    };
+    $("lat").textContent = c.latitude.toFixed(6);
+    $("lon").textContent = c.longitude.toFixed(6);
+    $("acc").textContent = Math.round(c.accuracy || 0) + " m";
+    $("spd").textContent = ((c.speed || 0) * 3.6).toFixed(1) + " km/h";
+
+    sending = true;
+    return fetch(docUrl(docId), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: fields })
+    }).then(function (r) {
+      if (r.ok) {
+        count += 1;
+        $("count").textContent = String(count);
+        $("sent").textContent = new Date().toLocaleTimeString();
+        setState("Sharing live", "ok");
+        setMsg("");
+      } else if (r.status === 403) {
+        setState("Blocked by Firestore rules", "bad");
+        setMsg("Firestore rules do not allow writing to " + (CFG.collection || "device_location") + ". See README.");
+      } else {
+        setState("Upload failed (" + r.status + ")", "bad");
+        return r.text().then(function (t) { setMsg(t.slice(0, 160)); });
+      }
+    }).catch(function () {
+      setState("No internet connection", "warn");
+      setMsg("Could not reach Firestore. Retrying...");
+    }).then(function () { sending = false; });
+  }
+
+  function tick() {
+    if (sending) return;
+    if (!navigator.geolocation) { setState("Location not supported", "bad"); return; }
+    navigator.geolocation.getCurrentPosition(send, function (err) {
+      if (err.code === 1) {
+        setState("Location permission denied", "bad");
+        setMsg("Allow location for this page in your browser settings, then tap Start again.");
+        stop();
+      } else {
+        setState("Waiting for GPS...", "warn");
+        setMsg(err.code === 3 ? "Still searching for a position. Move to open sky." : (err.message || ""));
+      }
+    }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 });
+  }
+
+  function requestWakeLock() {
+    if (!("wakeLock" in navigator)) return;
+    navigator.wakeLock.request("screen").then(function (l) { wakeLock = l; }).catch(function () {});
+  }
+
+  function start() {
+    var docId = $("docId").value.trim();
+    if (!docId) { setMsg("Enter the device ID."); return; }
+    lsSet("roadsense_doc_id", docId);
+    $("docId").disabled = true;
+    $("toggle").textContent = "Stop sharing";
+    $("toggle").className = "stop";
+    setState("Waiting for GPS...", "warn");
+    setMsg("");
+    requestWakeLock();
+    tick();
+    timer = setInterval(tick, SEND_EVERY_MS);
+  }
+
+  function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (wakeLock) { wakeLock.release().catch(function () {}); wakeLock = null; }
+    $("docId").disabled = false;
+    $("toggle").textContent = "Start sharing";
+    $("toggle").className = "";
+    if ($("dot").className.indexOf("bad") === -1) setState("Not sharing", "");
+  }
+
+  $("toggle").addEventListener("click", function () { timer ? stop() : start(); });
+  document.addEventListener("visibilitychange", function () {
+    if (timer && document.visibilityState === "visible") requestWakeLock();
+  });
+
+  configOk();
+})();
+</script>
+</body>
+</html>

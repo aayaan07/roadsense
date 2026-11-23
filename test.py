@@ -17,7 +17,7 @@ import cv2
 from datetime import datetime, timezone
 
 from config import Config
-from gps_reader import GPSReader
+from location import create_location_source
 from cloud_uploader import AsyncUploader, dict_to_firestore_fields
 from camera_stream import CameraStream
 from detector import ObjectDetector
@@ -38,7 +38,7 @@ def test_config():
         print(f"  - Cloudinary Cloud Name: {Config.CLOUDINARY_CLOUD_NAME}")
         print(f"  - Target FPS: {Config.TARGET_FPS}")
         print(f"  - Resolution: {Config.FRAME_WIDTH}x{Config.FRAME_HEIGHT}")
-        print(f"  - GPS Enabled: {Config.ENABLE_GPS}" + (f" (port {Config.GPS_PORT})" if Config.ENABLE_GPS else ""))
+        print(f"  - GPS Enabled: {Config.ENABLE_GPS}" + (f" (source: {Config.GPS_SOURCE}, port {Config.GPS_PORT})" if Config.ENABLE_GPS else ""))
         print(f"  - Model Path: {Config.MODEL_PATH}")
         return True
     except Exception as e:
@@ -115,26 +115,43 @@ def test_camera():
         return False
 
 
+def read_location(timeout: float):
+    """Starts the configured location source and waits up to `timeout` seconds for a fix."""
+    src = create_location_source(Config)
+    src.start()
+    deadline = time.time() + timeout
+    coords = src.get_coordinates()
+    while time.time() < deadline and not coords.get("has_fix"):
+        time.sleep(0.25)
+        coords = src.get_coordinates()
+    src.stop()
+    return coords
+
+
+def location_wait_seconds(module_wait: float) -> float:
+    """Phone/auto sources need at least one Firestore poll, so wait longer for them."""
+    return module_wait if Config.GPS_SOURCE == "module" else max(module_wait, Config.LOCATION_POLL_INTERVAL + 6.0)
+
+
 def test_gps():
-    print_step("4. Testing GPS Serial Connection")
+    print_step("4. Testing Location Source")
     if not Config.ENABLE_GPS:
         print("[SKIPPED] GPS disabled (ENABLE_GPS=0).")
         return True
-    gps = GPSReader(port=Config.GPS_PORT, baudrate=Config.GPS_BAUDRATE)
-    gps.start()
-    print(f"[INFO] Listening on {Config.GPS_PORT} for 3 seconds...")
-    time.sleep(3.0)
-    coords = gps.get_coordinates()
-    gps.stop()
-    print(f"[INFO] GPS Status: {coords['raw_status']}")
+    print(f"[INFO] Source: {Config.GPS_SOURCE} (module port {Config.GPS_PORT}; "
+          f"phone doc {Config.LOCATION_COLLECTION}/{Config.LOCATION_DOC_ID})")
+    print("[INFO] Waiting for a position...")
+    coords = read_location(location_wait_seconds(3.0))
+    print(f"[INFO] GPS Status: {coords['raw_status']} (source: {coords.get('source', 'module')})")
     print(f"  - Fix Acquired: {coords['has_fix']}")
     print(f"  - Satellites: {coords['satellites']}")
     print(f"  - Latitude: {coords['latitude']}")
     print(f"  - Longitude: {coords['longitude']}")
     if coords["has_fix"]:
-        print("[SUCCESS] Real-time GPS lock active!")
+        print("[SUCCESS] Real-time location active!")
     else:
-        print("[NOTICE] GPS device responded or is searching for satellite fix (normal indoors).")
+        print("[NOTICE] No position yet (normal indoors for the GPS module; for the phone, "
+              "open the phone page and tap Start sharing).")
     return True
 
 
@@ -167,17 +184,13 @@ def test_live_camera_capture_and_push(collection: str = "tests"):
 
     # 1. Fetch current GPS data
     print("[1/4] Reading live GPS coordinates...")
-    gps = GPSReader(port=Config.GPS_PORT, baudrate=Config.GPS_BAUDRATE, enabled=Config.ENABLE_GPS)
-    gps.start()
-    if Config.ENABLE_GPS:
-        time.sleep(1.5)  # Allow background thread to read current serial sentence
-    gps_data = gps.get_coordinates()
-    gps.stop()
+    gps_data = read_location(location_wait_seconds(5.0)) if Config.ENABLE_GPS else create_location_source(Config).get_coordinates()
 
     lat = gps_data.get("latitude")
     lon = gps_data.get("longitude")
     has_fix = gps_data.get("has_fix", False)
-    print(f"      GPS Status: {'DISABLED' if not Config.ENABLE_GPS else 'LOCKED' if has_fix else 'SEARCHING FIX'}")
+    print(f"      GPS Status: {'DISABLED' if not Config.ENABLE_GPS else 'LOCKED' if has_fix else 'SEARCHING FIX'}"
+          + (f" (source: {gps_data.get('source', 'module')})" if has_fix else ""))
     print(f"      Coordinates: Lat={lat}, Lon={lon}, Satellites={gps_data.get('satellites', 0)}")
 
     # 2. Click image from camera
@@ -244,6 +257,7 @@ def test_live_camera_capture_and_push(collection: str = "tests"):
         "status": "success",
         "resolution": f"{w}x{h}",
         "gps_fixed": bool(has_fix),
+        "location_source": str(gps_data.get("source", "module")),
         "speed_kmh": float(gps_data.get("speed_kmh") or 0.0),
         "satellites": int(gps_data.get("satellites") or 0)
     }
